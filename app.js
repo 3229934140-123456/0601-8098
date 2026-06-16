@@ -335,10 +335,10 @@ app.get('/admin', (req, res) => {
         <div class="value" id="totalUnique">${totalStats.totalUniqueVisitors.toLocaleString()}</div>
         <div class="sub">去重IP数</div>
       </div>
-      <div class="stat-card buffer">
+      <div class="stat-card buffer" id="bufferCard">
         <h3>统计缓冲区</h3>
         <div class="value" id="bufferStatus">${bufferStatus.bufferLength}/${bufferStatus.bufferSize}</div>
-        <div class="sub">使用率 ${bufferStatus.utilizationPercent}% · 上次落库: ${bufferStatus.lastFlushTimeFormatted}</div>
+        <div class="sub" id="bufferSub">使用率 ${bufferStatus.utilizationPercent}% · 上次落库: ${bufferStatus.lastFlushTimeFormatted}</div>
       </div>
     </div>
 
@@ -411,7 +411,11 @@ app.get('/admin', (req, res) => {
     async function loadData() {
       const keyword = document.getElementById('searchInput').value.trim();
       pageSize = parseInt(document.getElementById('pageSize').value) || 20;
-      currentKeyword = keyword;
+      
+      if (keyword !== currentKeyword) {
+        currentPage = 0;
+        currentKeyword = keyword;
+      }
       
       const url = keyword 
         ? \`/api/urls/search?keyword=\${encodeURIComponent(keyword)}&offset=\${currentPage * pageSize}&limit=\${pageSize}\`
@@ -609,6 +613,24 @@ app.get('/admin', (req, res) => {
       document.getElementById('statsModal').classList.remove('show');
     }
 
+    function updateBufferCard(bufferData) {
+      document.getElementById('bufferStatus').textContent = \`\${bufferData.bufferLength}/\${bufferData.bufferSize}\`;
+      document.getElementById('bufferSub').textContent = \`使用率 \${bufferData.utilizationPercent}% · 上次落库: \${bufferData.lastFlushTimeFormatted}\`;
+      const bufferCard = document.getElementById('bufferCard');
+      if (bufferCard) {
+        const valueEl = bufferCard.querySelector('.value');
+        if (valueEl) {
+          if (bufferData.utilizationPercent > 80) {
+            valueEl.style.color = '#ef4444';
+          } else if (bufferData.utilizationPercent > 50) {
+            valueEl.style.color = '#f59e0b';
+          } else {
+            valueEl.style.color = '#10b981';
+          }
+        }
+      }
+    }
+
     async function refreshStats() {
       try {
         const [health, buffer] = await Promise.all([
@@ -619,7 +641,7 @@ app.get('/admin', (req, res) => {
         document.getElementById('totalUrls').textContent = health.stats.totalUrls.toLocaleString();
         document.getElementById('totalVisits').textContent = health.stats.totalVisits.toLocaleString();
         document.getElementById('totalUnique').textContent = health.stats.uniqueVisitors.toLocaleString();
-        document.getElementById('bufferStatus').textContent = \`\${buffer.data.bufferLength}/\${buffer.data.bufferSize}\`;
+        updateBufferCard(buffer.data);
         
         showToast('统计已刷新');
         loadData();

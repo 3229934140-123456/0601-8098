@@ -110,7 +110,7 @@ class Base62Encoder {
 }
 
 class ShortCodeGenerator {
-  static async generate(maxRetries = 5) {
+  static async generate(maxRetries = 20) {
     const release = await mutex.acquire();
     try {
       let attempts = 0;
@@ -124,10 +124,23 @@ class ShortCodeGenerator {
         }
         
         attempts++;
-        console.warn(`[ShortCodeGenerator] Conflict detected for code ${shortCode}, retrying (${attempts}/${maxRetries})...`);
+        console.warn(`[ShortCodeGenerator] Conflict detected for code ${shortCode} (attempt ${attempts}/${maxRetries}), skipping to next ID...`);
       }
       
-      throw new Error(`Failed to generate unique short code after ${maxRetries} attempts`);
+      console.warn(`[ShortCodeGenerator] Sequential IDs exhausted, trying random offset...`);
+      for (let i = 0; i < 50; i++) {
+        const randomOffset = Math.floor(Math.random() * 100000) + 10000;
+        const id = IdGenerator.getNextId() + randomOffset;
+        const shortCode = Base62Encoder.encodeObfuscated(id);
+        
+        const exists = db.prepare('SELECT id FROM urls WHERE short_code = ?').get(shortCode);
+        if (!exists) {
+          console.log(`[ShortCodeGenerator] Found available code ${shortCode} with random offset after ${attempts} sequential attempts`);
+          return shortCode;
+        }
+      }
+      
+      throw new Error(`Failed to generate unique short code after ${maxRetries + 50} attempts`);
     } finally {
       release();
     }

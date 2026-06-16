@@ -103,15 +103,23 @@ class UrlService {
       isCustom = true;
     } else {
       let retries = 0;
-      const maxRetries = 5;
+      const maxRetries = 20;
+      const finalExpiresAt = expiresAt || (expirationDays ? Date.now() + expirationDays * 24 * 60 * 60 * 1000 : null);
+      
       while (retries < maxRetries) {
-        shortCode = await ShortCodeGenerator.generate(1);
+        try {
+          shortCode = await ShortCodeGenerator.generate();
+        } catch (e) {
+          console.error(`[UrlService] ShortCodeGenerator failed: ${e.message}`);
+          retries++;
+          continue;
+        }
         
         const urlId = UrlModel.create({
           shortCode,
           originalUrl,
           customCode: false,
-          expiresAt: expiresAt || (expirationDays ? Date.now() + expirationDays * 24 * 60 * 60 * 1000 : null),
+          expiresAt: finalExpiresAt,
           createdByIp: clientIp
         });
 
@@ -127,7 +135,7 @@ class UrlService {
               customCode: createdUrl.customCode,
               createdAt: createdUrl.createdAt,
               expiresAt: createdUrl.expiresAt,
-              accessCount: createdUrl.accessCount,
+              accessCount: createdUrl.accessCount || 0,
               isNew: true,
               warnings: malwareCheck.warnings
             }
@@ -135,7 +143,7 @@ class UrlService {
         }
 
         retries++;
-        console.warn(`[UrlService] DB unique conflict for ${shortCode}, retrying (${retries}/${maxRetries})`);
+        console.warn(`[UrlService] DB unique conflict for ${shortCode}, retrying (${retries}/${maxRetries}) with new code...`);
       }
 
       return {
