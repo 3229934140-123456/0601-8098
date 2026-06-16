@@ -14,18 +14,29 @@ class UrlModel {
       VALUES (?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(shortCode, originalUrl, customCode ? 1 : 0, now, expiresAt, createdByIp);
-    return result.lastInsertRowid;
+    try {
+      const result = stmt.run(shortCode, originalUrl, customCode ? 1 : 0, now, expiresAt, createdByIp);
+      return result.lastInsertRowid;
+    } catch (e) {
+      if (e.message && e.message.includes('UNIQUE constraint failed')) {
+        return -1;
+      }
+      throw e;
+    }
   }
 
-  static findByShortCode(shortCode) {
-    const row = db.prepare(`
+  static findByShortCode(shortCode, includeInactive = false) {
+    let sql = `
       SELECT id, short_code, original_url, custom_code, created_at, 
              expires_at, access_count, is_active
       FROM urls 
-      WHERE short_code = ? AND is_active = 1
-    `).get(shortCode);
+      WHERE short_code = ?
+    `;
+    if (!includeInactive) {
+      sql += ' AND is_active = 1';
+    }
 
+    const row = db.prepare(sql).get(shortCode);
     return row ? this._formatRow(row) : null;
   }
 
@@ -67,7 +78,18 @@ class UrlModel {
       SET is_active = 0 
       WHERE id = ?
     `);
-    return stmt.run(id);
+    const result = stmt.run(id);
+    return result.changes > 0;
+  }
+
+  static reactivate(id) {
+    const stmt = db.prepare(`
+      UPDATE urls 
+      SET is_active = 1 
+      WHERE id = ?
+    `);
+    const result = stmt.run(id);
+    return result.changes > 0;
   }
 
   static deleteExpired() {
@@ -90,20 +112,53 @@ class UrlModel {
     return rows.map(row => this._formatRow(row));
   }
 
-  static list(offset = 0, limit = 100) {
+  static list(offset = 0, limit = 100, includeInactive = true) {
+    let sql = `
+      SELECT id, short_code, original_url, custom_code, created_at, 
+             expires_at, access_count, is_active
+      FROM urls 
+    `;
+    if (!includeInactive) {
+      sql += ' WHERE is_active = 1';
+    }
+    sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
+
+    const rows = db.prepare(sql).all(limit, offset);
+    return rows.map(row => this._formatRow(row));
+  }
+
+  static search(keyword, offset = 0, limit = 100) {
+    const likePattern = `%${keyword}%`;
+    
     const rows = db.prepare(`
       SELECT id, short_code, original_url, custom_code, created_at, 
              expires_at, access_count, is_active
       FROM urls 
+      WHERE short_code LIKE ? OR original_url LIKE ?
       ORDER BY created_at DESC
       LIMIT ? OFFSET ?
-    `).all(limit, offset);
+    `).all(likePattern, likePattern, limit, offset);
+    
     return rows.map(row => this._formatRow(row));
   }
 
-  static count() {
-    const row = db.prepare('SELECT COUNT(*) as count FROM urls').get();
-    return row.count;
+  static searchCount(keyword) {
+    const likePattern = `%${keyword}%`;
+    const row = db.prepare(`
+      SELECT COUNT(*) as count 
+      FROM urls 
+      WHERE short_code LIKE ? OR original_url LIKE ?
+    `).get(likePattern, likePattern);
+    return row ? row.count : 0;
+  }
+
+  static count(includeInactive = true) {
+    let sql = 'SELECT COUNT(*) as count FROM urls';
+    if (!includeInactive) {
+      sql += ' WHERE is_active = 1';
+    }
+    const row = db.prepare(sql).get();
+    return row ? row.count : 0;
   }
 
   static _formatRow(row) {
@@ -114,7 +169,7 @@ class UrlModel {
       customCode: row.custom_code === 1,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
-      accessCount: row.access_count,
+      accessCount: row.access_count || 0,
       isActive: row.is_active === 1
     };
   }

@@ -16,9 +16,9 @@ router.get('/health', (req, res) => {
     timestamp: Date.now(),
     uptime: process.uptime(),
     stats: {
-      totalUrls: totalStats.total_urls,
-      totalVisits: totalStats.total_visits,
-      uniqueVisitors: totalStats.total_unique_visitors
+      totalUrls: totalStats.totalUrls,
+      totalVisits: totalStats.totalVisits,
+      uniqueVisitors: totalStats.totalUniqueVisitors
     },
     buffer: bufferStatus
   });
@@ -37,15 +37,31 @@ router.post('/urls', async (req, res) => {
 
 router.get('/urls', (req, res) => {
   const offset = parseInt(req.query.offset) || 0;
-  const limit = Math.min(parseInt(req.query.limit) || 100, 1000);
+  const limit = Math.min(parseInt(req.query.limit) || 100, 500);
+  const keyword = req.query.keyword;
   
-  const result = UrlService.listUrls(offset, limit);
+  if (keyword) {
+    const result = UrlService.searchUrls(keyword, offset, limit);
+    return res.json(result);
+  }
+  
+  const result = UrlService.listUrls(offset, limit, true);
+  res.json(result);
+});
+
+router.get('/urls/search', (req, res) => {
+  const offset = parseInt(req.query.offset) || 0;
+  const limit = Math.min(parseInt(req.query.limit) || 100, 500);
+  const keyword = req.query.keyword || '';
+  
+  const result = UrlService.searchUrls(keyword, offset, limit);
   res.json(result);
 });
 
 router.get('/urls/:shortCode', (req, res) => {
   const { shortCode } = req.params;
-  const result = UrlService.getShortUrlInfo(shortCode);
+  const includeInactive = req.query.includeInactive === 'true';
+  const result = UrlService.getShortUrlInfo(shortCode, includeInactive);
   
   if (!result.success) {
     return res.status(404).json(result);
@@ -67,34 +83,46 @@ router.get('/urls/:shortCode/preview', (req, res) => {
 
 router.get('/urls/:shortCode/stats', (req, res) => {
   const { shortCode } = req.params;
-  const urlResult = UrlService.getShortUrlInfo(shortCode);
+  const result = UrlService.getShortUrlStats(shortCode);
   
-  if (!urlResult.success) {
-    return res.status(404).json(urlResult);
+  if (!result.success) {
+    const statusCode = result.errorCode === 'NOT_FOUND' ? 404 : 400;
+    return res.status(statusCode).json(result);
   }
   
-  const stats = statsCollector.getUrlStats(urlResult.data.id);
-  
-  res.json({
-    success: true,
-    data: {
-      shortCode,
-      basic: {
-        accessCount: urlResult.data.accessCount,
-        createdAt: urlResult.data.createdAt,
-        expiresAt: urlResult.data.expiresAt
-      },
-      detailed: stats
-    }
-  });
+  res.json(result);
 });
 
 router.delete('/urls/:shortCode', (req, res) => {
   const { shortCode } = req.params;
-  const result = UrlService.deleteShortUrl(shortCode);
+  const result = UrlService.deactivateShortUrl(shortCode);
   
   if (!result.success) {
     return res.status(404).json(result);
+  }
+  
+  res.json(result);
+});
+
+router.post('/urls/:shortCode/deactivate', (req, res) => {
+  const { shortCode } = req.params;
+  const result = UrlService.deactivateShortUrl(shortCode);
+  
+  if (!result.success) {
+    const statusCode = result.errorCode === 'NOT_FOUND' ? 404 : 400;
+    return res.status(statusCode).json(result);
+  }
+  
+  res.json(result);
+});
+
+router.post('/urls/:shortCode/reactivate', (req, res) => {
+  const { shortCode } = req.params;
+  const result = UrlService.reactivateShortUrl(shortCode);
+  
+  if (!result.success) {
+    const statusCode = result.errorCode === 'NOT_FOUND' ? 404 : 400;
+    return res.status(statusCode).json(result);
   }
   
   res.json(result);
@@ -118,11 +146,17 @@ router.get('/stats/total', (req, res) => {
   
   res.json({
     success: true,
-    data: {
-      totalUrls: totalStats.total_urls,
-      totalVisits: totalStats.total_visits,
-      uniqueVisitors: totalStats.total_unique_visitors
-    }
+    data: totalStats
+  });
+});
+
+router.get('/stats/buffer', (req, res) => {
+  statsCollector.forceFlush();
+  const status = statsCollector.getBufferStatus();
+  
+  res.json({
+    success: true,
+    data: status
   });
 });
 
@@ -175,10 +209,15 @@ router.post('/admin/blocklist/reload', (req, res) => {
 });
 
 router.post('/admin/stats/flush', (req, res) => {
-  const count = statsCollector.flush();
+  const count = statsCollector.forceFlush();
+  const status = statsCollector.getBufferStatus();
+  
   res.json({
     success: true,
-    data: { flushedCount: count }
+    data: { 
+      flushedCount: count,
+      status
+    }
   });
 });
 
@@ -204,6 +243,38 @@ router.post('/check-url', (req, res) => {
   
   const result = malwareGuard.checkUrl(url);
   res.json({ success: true, data: result });
+});
+
+router.post('/check-custom-code', (req, res) => {
+  const { code } = req.body;
+  
+  if (!code) {
+    return res.status(400).json({
+      success: false,
+      error: '短码不能为空'
+    });
+  }
+  
+  const validation = ShortCodeGenerator.isValidCustomCode(code);
+  const conflictDetails = ShortCodeGenerator.getConflictDetails(code);
+  
+  res.json({
+    success: true,
+    data: {
+      code,
+      valid: validation.valid && !conflictDetails,
+      validationErrors: validation.errors,
+      conflict: conflictDetails,
+      wouldConflictFuture: ShortCodeGenerator.wouldConflictWithFutureSystemCode(code),
+      message: !validation.valid 
+        ? validation.errors.join('；') 
+        : conflictDetails 
+          ? '该短码已被占用'
+          : ShortCodeGenerator.wouldConflictWithFutureSystemCode(code)
+            ? '该短码可能与系统未来生成的短码冲突'
+            : '短码可用'
+    }
+  });
 });
 
 router.get('/encoder/test', (req, res) => {
